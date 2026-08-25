@@ -1,0 +1,54 @@
+# yt-dlp source (not part of this project)
+yt-dlp-master/
+
+# Python backend
+backend/__pycache__/
+backend/**/__pycache__/
+backend/**/*.pyc
+backend/**/*.pyo
+backend/.env
+backend/storage/
+backend/temp/
+backend/downloads/
+backend/*.log
+
+# Virtual environments
+backend/venv/
+backend/.venv/
+venv/
+.venv/
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env.local
+frontend/.env.production
+
+# Build artifacts
+*.egg-info/
+dist/
+build/
+
+# Cloudflared binary (downloaded at runtime)
+cloudflared.exe
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Netlify
+.netlify/
