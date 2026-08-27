@@ -47,21 +47,52 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000)
 
-## 🌐 Deploying
+## 🌐 Deploying to Azure
 
-### Frontend → Netlify
+ClipStream deploys to:
+- **Backend** → Azure App Service (Docker container via ACR)
+- **Frontend** → Azure Static Web Apps (CDN-backed static export)
+- **CI/CD** → GitHub Actions (`.github/workflows/`)
+
+### One-time Azure Setup
+
 ```bash
-cd frontend
-npm run build
-netlify deploy --prod --dir=out --no-build
+RESOURCE_GROUP="clipstream-rg"
+LOCATION="eastus"                # or japaneast, westeurope, etc.
+ACR_NAME="clipstreamacr"         # must be globally unique, lowercase
+APP_SERVICE_PLAN="clipstream-plan"
+BACKEND_APP="clipstream-backend"
+STATIC_APP="clipstream-frontend"
+
+az login
+az group create --name $RESOURCE_GROUP --location $LOCATION
+az acr create --name $ACR_NAME --resource-group $RESOURCE_GROUP --sku Basic --admin-enabled true
+az appservice plan create --name $APP_SERVICE_PLAN --resource-group $RESOURCE_GROUP --is-linux --sku B2
+az webapp create --name $BACKEND_APP --resource-group $RESOURCE_GROUP \
+  --plan $APP_SERVICE_PLAN \
+  --deployment-container-image-name $ACR_NAME.azurecr.io/clipstream-backend:latest
+az webapp config set --name $BACKEND_APP --resource-group $RESOURCE_GROUP --web-sockets-enabled true
+az webapp config appsettings set --name $BACKEND_APP --resource-group $RESOURCE_GROUP \
+  --settings HOST=0.0.0.0 PORT=8000 FILE_TTL_MINUTES=60 WEBSITES_PORT=8000
+az staticwebapp create --name $STATIC_APP --resource-group $RESOURCE_GROUP --location $LOCATION \
+  --source https://github.com/YOUR_ORG/YOUR_REPO --branch main \
+  --app-location "/frontend" --output-location "out" --login-with-github
 ```
 
-### Backend → Public (via Cloudflare Tunnel)
-```bash
-# Download cloudflared.exe from https://github.com/cloudflare/cloudflared/releases/latest
-cloudflared.exe tunnel --url http://127.0.0.1:8000
-# Paste the https://*.trycloudflare.com URL into the app's Backend Settings modal
-```
+### GitHub Secrets Required
+
+| Secret | Value |
+|---|---|
+| `AZURE_CREDENTIALS` | Output of `az ad sp create-for-rbac --name clipstream-sp --role contributor --scopes /subscriptions/<sub-id>/resourceGroups/clipstream-rg --sdk-auth` |
+| `ACR_LOGIN_SERVER` | `<clipstreamacr>.azurecr.io` |
+| `ACR_USERNAME` | `az acr credential show --name clipstreamacr --query username -o tsv` |
+| `ACR_PASSWORD` | `az acr credential show --name clipstreamacr --query passwords[0].value -o tsv` |
+| `AZURE_WEBAPP_NAME` | `clipstream-backend` |
+| `STATIC_WEB_APPS_API_TOKEN` | Azure Portal → Static Web App → Manage Deployment Token |
+| `NEXT_PUBLIC_API_URL` | `https://clipstream-backend.azurewebsites.net` |
+| `NEXT_PUBLIC_WS_URL` | `wss://clipstream-backend.azurewebsites.net` |
+
+After secrets are set, push to `main` — GitHub Actions handles the rest.
 
 ## 📁 Project Structure
 

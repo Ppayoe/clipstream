@@ -6,3 +6,4 @@ static-ffmpeg>=2.5
 websockets>=13.0
 aiofiles>=24.1.0
 python-multipart>=0.0.12
+gunicorn>=23.0.0

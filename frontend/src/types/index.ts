@@ -100,6 +100,7 @@ export interface DownloadRequest {
   rate_limit?: string;
   proxy?: string;
   playlist_items?: string;
+  session_id?: string;
 }
 
 export interface ClipDownloadRequest {
@@ -115,6 +116,7 @@ export interface ClipDownloadRequest {
   audio_quality?: string;
   embed_subs?: boolean;
   embed_metadata?: boolean;
+  session_id?: string;
 }
 
 export interface JobProgress {
@@ -148,4 +150,5 @@ export interface JobInfo {
   is_clip: boolean;
   segments_count: number;
   mode?: string;
+  session_id?: string;
 }

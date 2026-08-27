@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { Search, Clipboard, Sparkles, ArrowRight, Loader2, PlayCircle, Film, Scissors, Layers, Check } from "lucide-react";
+import { Search, Clipboard, Sparkles, ArrowRight, Loader2, PlayCircle, Film, Scissors, Layers, Check, AlertCircle, Video, Music } from "lucide-react";
+import { validateMediaUrl } from "@/lib/api";
 
 interface HeroSectionProps {
   url: string;
@@ -13,19 +14,19 @@ interface HeroSectionProps {
 
 const SAMPLE_VIDEOS = [
   {
-    title: "Big Buck Bunny (4K Animation)",
+    title: "Big Buck Bunny (4K)",
     url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
-    badge: "Animation",
+    badge: "YouTube 4K",
   },
   {
-    title: "Tears of Steel (Blender VFX 4K)",
-    url: "https://www.youtube.com/watch?v=R6MlUcmOul8",
-    badge: "4K Sci-Fi",
-  },
-  {
-    title: "Costa Rica in 4K 60fps (HDR)",
+    title: "Costa Rica 60fps (HDR)",
     url: "https://www.youtube.com/watch?v=LXb3EKWsInQ",
-    badge: "Nature",
+    badge: "YouTube 4K HDR",
+  },
+  {
+    title: "Tears of Steel",
+    url: "https://www.youtube.com/watch?v=R6MlUcmOul8",
+    badge: "YouTube 4K Sci-Fi",
   },
 ];
 
@@ -37,6 +38,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onSelectBatchMode,
 }) => {
   const [pasted, setPasted] = useState(false);
+  const [clientError, setClientError] = useState<string | null>(null);
+
+  const validation = url.trim() ? validateMediaUrl(url.trim()) : null;
 
   const handlePaste = async () => {
     try {
@@ -45,7 +49,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         setUrl(text);
         setPasted(true);
         setTimeout(() => setPasted(false), 2000);
-        onFetchMetadata(text);
+        
+        const val = validateMediaUrl(text.trim());
+        if (val.isValid) {
+          setClientError(null);
+          onFetchMetadata(text.trim());
+        } else {
+          setClientError(val.error || "Please enter a valid video URL.");
+        }
       }
     } catch {
       // Fallback
@@ -54,9 +65,21 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (url.trim()) {
-      onFetchMetadata(url.trim());
+    if (!url.trim()) return;
+
+    const val = validateMediaUrl(url.trim());
+    if (!val.isValid) {
+      setClientError(val.error || "Please enter a valid HTTP/HTTPS video URL.");
+      return;
     }
+
+    setClientError(null);
+    onFetchMetadata(url.trim());
+  };
+
+  const handleUrlChange = (val: string) => {
+    setUrl(val);
+    if (clientError) setClientError(null);
   };
 
   return (
@@ -86,7 +109,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         </p>
 
         {/* Main URL Input Box */}
-        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto mb-6">
+        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto mb-3">
           <div className="relative group p-1.5 rounded-2xl glass-panel focus-within:border-violet-500/50 focus-within:shadow-2xl focus-within:shadow-violet-500/20 transition-all duration-300">
             <div className="flex items-center gap-2 pl-3 pr-1 py-1">
               <Search className="w-5 h-5 text-gray-400 shrink-0 group-focus-within:text-violet-400 transition" />
@@ -95,9 +118,17 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 type="text"
                 placeholder="Paste YouTube, Vimeo, Twitter, TikTok, or video URL..."
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => handleUrlChange(e.target.value)}
                 className="w-full bg-transparent text-white placeholder-gray-500 text-sm sm:text-base focus:outline-none px-2 py-2"
               />
+
+              {/* Detected Provider Tag */}
+              {validation && validation.isValid && (
+                <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-[11px] font-medium shrink-0">
+                  <Video className="w-3 h-3" />
+                  <span>{validation.label}</span>
+                </span>
+              )}
 
               {/* Paste button */}
               <button
@@ -132,14 +163,23 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           </div>
         </form>
 
+        {/* Client-side Validation Warning */}
+        {clientError && (
+          <div className="max-w-3xl mx-auto mb-4 p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-center gap-2 animate-fade-in">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{clientError}</span>
+          </div>
+        )}
+
         {/* Feature quick badges & Demo URLs */}
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs text-gray-400">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs text-gray-400 mt-2">
           <span className="text-gray-500 mr-1 font-medium">Try Sample Video:</span>
           {SAMPLE_VIDEOS.map((sample) => (
             <button
               key={sample.title}
               onClick={() => {
                 setUrl(sample.url);
+                setClientError(null);
                 onFetchMetadata(sample.url);
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] hover:border-violet-500/30 text-gray-300 hover:text-white transition"

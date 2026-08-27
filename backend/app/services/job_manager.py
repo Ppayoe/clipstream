@@ -9,7 +9,7 @@ from ..models.schemas import JobInfo, JobStatus, JobProgress
 from .storage_service import storage_service
 
 
-def format_bytes(bytes_num: Optional[Union_Int] = 0) -> str:
+def format_bytes(bytes_num: Optional[int] = 0) -> str:
     if not bytes_num or bytes_num <= 0:
         return "0 B"
     units = ["B", "KB", "MB", "GB", "TB"]
@@ -33,7 +33,6 @@ def format_seconds(seconds: Optional[float]) -> str:
     return f"{minutes:02d}:{rem_secs:02d}"
 
 
-Union_Int = Optional[int]
 
 
 class JobManager:
@@ -53,6 +52,7 @@ class JobManager:
         is_clip: bool = False,
         segments_count: int = 0,
         mode: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> JobInfo:
         job_id = str(uuid.uuid4())[:12]
         job = JobInfo(
@@ -67,6 +67,7 @@ class JobManager:
             is_clip=is_clip,
             segments_count=segments_count,
             mode=mode,
+            session_id=session_id,
         )
         async with self.lock:
             self.jobs[job_id] = job
@@ -76,9 +77,20 @@ class JobManager:
     def get_job(self, job_id: str) -> Optional[JobInfo]:
         return self.jobs.get(job_id)
 
-    def list_jobs(self) -> List[JobInfo]:
-        # Return sorted by newest created_at
-        return sorted(list(self.jobs.values()), key=lambda j: j.created_at, reverse=True)
+    def list_jobs(self, session_id: Optional[str] = None) -> List[JobInfo]:
+        # Return sorted by newest created_at, filtered by session_id if provided
+        all_jobs = list(self.jobs.values())
+        if session_id:
+            all_jobs = [j for j in all_jobs if j.session_id == session_id]
+        return sorted(all_jobs, key=lambda j: j.created_at, reverse=True)
+
+    def clear_jobs(self, session_id: Optional[str] = None):
+        if session_id:
+            to_del = [jid for jid, j in self.jobs.items() if j.session_id == session_id]
+            for jid in to_del:
+                del self.jobs[jid]
+        else:
+            self.jobs.clear()
 
     def is_cancelled(self, job_id: str) -> bool:
         return job_id in self.cancelled_jobs

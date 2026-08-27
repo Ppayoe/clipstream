@@ -105,6 +105,7 @@ class DownloadRequest(BaseModel):
     proxy: Optional[str] = None
     playlist_items: Optional[str] = None
     custom_filename: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 class ClipSegment(BaseModel):
@@ -127,6 +128,7 @@ class ClipDownloadRequest(BaseModel):
     embed_subs: bool = False
     embed_metadata: bool = True
     custom_filename: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 class BatchDownloadItem(BaseModel):
@@ -140,6 +142,7 @@ class BatchDownloadItem(BaseModel):
 
 class BatchDownloadRequest(BaseModel):
     items: List[BatchDownloadItem]
+    session_id: Optional[str] = None
 
 
 class JobProgress(BaseModel):
@@ -173,3 +176,4 @@ class JobInfo(BaseModel):
     is_clip: bool = False
     segments_count: int = 0
     mode: Optional[str] = None
+    session_id: Optional[str] = None

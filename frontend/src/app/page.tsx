@@ -26,6 +26,8 @@ import {
   startBatchDownload,
   fetchJobs,
   wsClient,
+  getSessionId,
+  getUserJobIds,
 } from "@/lib/api";
 
 export default function Home() {
@@ -42,16 +44,28 @@ export default function Home() {
 
   // WebSocket Live Subscription + Fallback Polling
   useEffect(() => {
-    // Initial fetch of jobs
+    // Initial fetch of jobs for this browser session
     fetchJobs().then(setJobs).catch(console.error);
 
     // Connect WebSocket
     wsClient.connect();
     const unsubscribe = wsClient.subscribe((event) => {
+      const mySid = getSessionId();
+      const myJobIds = new Set(getUserJobIds());
+
       if (event.type === "initial_jobs") {
-        setJobs(event.data);
+        const userJobs = (event.data || []).filter(
+          (j: JobInfo) => (j.session_id && j.session_id === mySid) || myJobIds.has(j.job_id)
+        );
+        setJobs(userJobs);
       } else if (event.type === "job_update") {
         const updatedJob: JobInfo = event.data;
+        const isMine =
+          (updatedJob.session_id && updatedJob.session_id === mySid) ||
+          myJobIds.has(updatedJob.job_id);
+
+        if (!isMine) return;
+
         setJobs((prev) => {
           const exists = prev.some((j) => j.job_id === updatedJob.job_id);
           if (exists) {

@@ -1,0 +1,12 @@
+{
+  "name": "clipstream-pot-provider",
+  "version": "1.0.0",
+  "description": "Proof of Origin Token Provider Server for ClipStream",
+  "main": "pot_server.js",
+  "scripts": {
+    "start": "node pot_server.js"
+  },
+  "dependencies": {
+    "youtube-po-token-generator": "^0.4.0"
+  }
+}

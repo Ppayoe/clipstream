@@ -13,8 +13,10 @@ import {
   X,
   Check,
   AlertCircle,
+  Key,
 } from "lucide-react";
-import { fetchHealth, updateYtDlp, getApiBase, setCustomBackendUrl, getCustomBackendUrl } from "@/lib/api";
+import { fetchHealth, updateYtDlp, getApiBase, setCustomBackendUrl, getCustomBackendUrl, getCookieStatus, CookieStatus } from "@/lib/api";
+import { CookieManagerModal } from "@/components/CookieManagerModal";
 
 interface NavbarProps {
   activeJobsCount: number;
@@ -23,11 +25,13 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({ activeJobsCount, onOpenJobsModal }) => {
   const [health, setHealth] = useState<{ ytdlp_version: string; ffmpeg_available: boolean } | null>(null);
+  const [cookieStatus, setCookieStatus] = useState<CookieStatus | null>(null);
   const [updating, setUpdating] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
   // Backend settings modal
   const [showSettings, setShowSettings] = useState(false);
+  const [showCookieModal, setShowCookieModal] = useState(false);
   const [backendUrlInput, setBackendUrlInput] = useState("");
   const [connStatus, setConnStatus] = useState<"checking" | "connected" | "disconnected">("checking");
 
@@ -42,6 +46,10 @@ export const Navbar: React.FC<NavbarProps> = ({ activeJobsCount, onOpenJobsModal
         setHealth(null);
         setConnStatus("disconnected");
       });
+
+    getCookieStatus()
+      .then(setCookieStatus)
+      .catch(() => setCookieStatus(null));
   };
 
   useEffect(() => {
@@ -102,6 +110,18 @@ export const Navbar: React.FC<NavbarProps> = ({ activeJobsCount, onOpenJobsModal
 
           {/* Right Action Bar */}
           <div className="flex items-center gap-2 sm:gap-3">
+            {/* YouTube Auth & Cookie Engine Badge */}
+            <button
+              onClick={() => setShowCookieModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-950/30 hover:bg-violet-900/40 border border-violet-500/30 text-xs text-violet-200 transition shadow-sm"
+              title="YouTube Bot Bypass & Cookie Manager"
+            >
+              <Key className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden sm:inline">
+                {cookieStatus?.valid ? "Auth Cookies: Active" : "YouTube: VisionOS 4K"}
+              </span>
+            </button>
+
             {/* Backend Connection Status Badge */}
             <button
               onClick={() => setShowSettings(true)}
@@ -270,6 +290,15 @@ export const Navbar: React.FC<NavbarProps> = ({ activeJobsCount, onOpenJobsModal
           </div>
         </div>
       )}
+
+      {/* YouTube Auth & Cookie Manager Modal */}
+      <CookieManagerModal
+        isOpen={showCookieModal}
+        onClose={() => {
+          setShowCookieModal(false);
+          checkStatus();
+        }}
+      />
     </>
   );
 };

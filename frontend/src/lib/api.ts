@@ -19,8 +19,10 @@ export function getApiBase(): string {
     if (host === "localhost" || host === "127.0.0.1") {
       return `http://${host}:8000`;
     }
+    // When hosted online, default to the live Azure backend
+    return "https://clipstream-backend-26.azurewebsites.net";
   }
-  return process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+  return process.env.NEXT_PUBLIC_API_URL || "https://clipstream-backend-26.azurewebsites.net";
 }
 
 export function getWsBase(): string {
@@ -37,8 +39,10 @@ export function getWsBase(): string {
     if (host === "localhost" || host === "127.0.0.1") {
       return `ws://${host}:8000`;
     }
+    // When hosted online, default to the live Azure WebSocket
+    return "wss://clipstream-backend-26.azurewebsites.net";
   }
-  return process.env.NEXT_PUBLIC_WS_URL || "ws://127.0.0.1:8000";
+  return process.env.NEXT_PUBLIC_WS_URL || "wss://clipstream-backend-26.azurewebsites.net";
 }
 
 export function setCustomBackendUrl(url: string) {
@@ -94,32 +98,70 @@ export async function fetchMetadata(url: string): Promise<MetadataResponse> {
   return res.json();
 }
 
+export function getSessionId(): string {
+  if (typeof window !== "undefined") {
+    let sid = localStorage.getItem("clipstream_session_id");
+    if (!sid) {
+      sid = "cs_" + Math.random().toString(36).substring(2, 11) + "_" + Date.now().toString(36);
+      localStorage.setItem("clipstream_session_id", sid);
+    }
+    return sid;
+  }
+  return "default_session";
+}
+
+export function trackUserJobId(jobId: string) {
+  if (typeof window !== "undefined" && jobId) {
+    const current = getUserJobIds();
+    if (!current.includes(jobId)) {
+      localStorage.setItem("clipstream_user_job_ids", JSON.stringify([jobId, ...current].slice(0, 100)));
+    }
+  }
+}
+
+export function getUserJobIds(): string[] {
+  if (typeof window !== "undefined") {
+    try {
+      return JSON.parse(localStorage.getItem("clipstream_user_job_ids") || "[]");
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 export async function startDownload(req: DownloadRequest): Promise<{ job_id: string; status: string }> {
+  const payload = { ...req, session_id: req.session_id || getSessionId() };
   const res = await safeFetch("/api/download", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to start download" }));
     throw new Error(err.detail || "Failed to start download");
   }
-  return res.json();
+  const data = await res.json();
+  if (data.job_id) trackUserJobId(data.job_id);
+  return data;
 }
 
 export async function startClipDownload(
   req: ClipDownloadRequest
 ): Promise<{ job_id: string; status: string; segments: number }> {
+  const payload = { ...req, session_id: req.session_id || getSessionId() };
   const res = await safeFetch("/api/download/clip", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to start clip download" }));
     throw new Error(err.detail || "Failed to start clip download");
   }
-  return res.json();
+  const data = await res.json();
+  if (data.job_id) trackUserJobId(data.job_id);
+  return data;
 }
 
 export async function startBatchDownload(
@@ -128,17 +170,22 @@ export async function startBatchDownload(
   const res = await safeFetch("/api/download/batch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({ items, session_id: getSessionId() }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to start batch download" }));
     throw new Error(err.detail || "Failed to start batch download");
   }
-  return res.json();
+  const data = await res.json();
+  if (Array.isArray(data.job_ids)) {
+    data.job_ids.forEach((id: string) => trackUserJobId(id));
+  }
+  return data;
 }
 
 export async function fetchJobs(): Promise<JobInfo[]> {
-  const res = await safeFetch("/api/jobs");
+  const sid = getSessionId();
+  const res = await safeFetch(`/api/jobs?session_id=${encodeURIComponent(sid)}`);
   if (!res.ok) throw new Error("Failed to list jobs");
   return res.json();
 }
@@ -171,6 +218,123 @@ export async function fetchHealth(): Promise<{
   const res = await safeFetch("/api/system/health");
   if (!res.ok) throw new Error("Failed to check health");
   return res.json();
+}
+
+export interface CookieStatus {
+  cookies_configured: boolean;
+  valid: boolean;
+  message: string;
+  has_auth_cookies: boolean;
+  formats_count: number;
+  entries_count: number;
+  cookie_file?: string;
+}
+
+export async function getCookieStatus(): Promise<CookieStatus> {
+  const res = await safeFetch("/api/system/cookies");
+  if (!res.ok) throw new Error("Failed to fetch cookie status");
+  return res.json();
+}
+
+export async function testCookies(cookies?: string): Promise<{
+  configured: boolean;
+  valid: boolean;
+  message: string;
+  has_auth_cookies: boolean;
+  formats_count: number;
+  entries_count?: number;
+}> {
+  const res = await safeFetch("/api/system/cookies/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cookies: cookies || "" }),
+  });
+  if (!res.ok) throw new Error("Failed to test cookies");
+  return res.json();
+}
+
+export async function saveCookies(cookies: string): Promise<{
+  status: string;
+  message: string;
+  valid: boolean;
+  verification: string;
+}> {
+  const res = await safeFetch("/api/system/cookies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cookies }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to save cookies" }));
+    throw new Error(err.detail || "Failed to save cookies");
+  }
+  return res.json();
+}
+
+export async function deleteCookies(): Promise<{ status: string; message: string }> {
+  const res = await safeFetch("/api/system/cookies", { method: "DELETE" });
+  if (!res.ok) throw new Error("Failed to remove cookies");
+  return res.json();
+}
+
+export interface UrlValidationResult {
+  isValid: boolean;
+  provider: "youtube" | "vimeo" | "tiktok" | "bilibili" | "twitter" | "direct" | "generic" | "invalid";
+  label: string;
+  error?: string;
+}
+
+export function validateMediaUrl(url: string): UrlValidationResult {
+  if (!url || !url.trim()) {
+    return { isValid: false, provider: "invalid", label: "Empty URL", error: "Please enter a media URL" };
+  }
+
+  const trimmed = url.trim();
+
+  // Basic scheme check
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return {
+      isValid: false,
+      provider: "invalid",
+      label: "Invalid Scheme",
+      error: "URL must begin with http:// or https://",
+    };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+
+    if (host.includes("youtube.com") || host.includes("youtu.be")) {
+      return { isValid: true, provider: "youtube", label: "YouTube" };
+    }
+    if (host.includes("vimeo.com")) {
+      return { isValid: true, provider: "vimeo", label: "Vimeo" };
+    }
+    if (host.includes("tiktok.com")) {
+      return { isValid: true, provider: "tiktok", label: "TikTok" };
+    }
+    if (host.includes("bilibili.com")) {
+      return { isValid: true, provider: "bilibili", label: "Bilibili" };
+    }
+    if (host.includes("twitter.com") || host.includes("x.com")) {
+      return { isValid: true, provider: "twitter", label: "X (Twitter)" };
+    }
+
+    const path = parsed.pathname.toLowerCase();
+    if (/\.(mp4|webm|mkv|mov|mp3|m4a|aac|flac|wav|ogg|m3u8)$/i.test(path)) {
+      return { isValid: true, provider: "direct", label: "Direct Media File" };
+    }
+
+    return { isValid: true, provider: "generic", label: "Web Media Source" };
+  } catch {
+    return {
+      isValid: false,
+      provider: "invalid",
+      label: "Malformed URL",
+      error: "The provided text is not a valid URL format",
+    };
+  }
 }
 
 export function getDownloadUrl(jobId: string): string {

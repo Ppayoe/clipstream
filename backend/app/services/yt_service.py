@@ -72,7 +72,38 @@ class YTService:
         self.ffmpeg_path = FFMPEG_PATH
         self.ffprobe_path = FFPROBE_PATH
 
-    def get_base_ydl_opts(self) -> Dict[str, Any]:
+    def get_cookie_file(self) -> Optional[str]:
+        """Finds the most valid, non-empty cookie file on the system."""
+        cookie_candidates = [
+            str(Path(__file__).parent.parent.parent / "cookies.txt"),  # bundled with app
+            "/tmp/cookies.txt",                                       # dynamically saved cookies
+            os.environ.get("YTDLP_COOKIES_PATH"),
+            os.environ.get("COOKIES_FILE"),
+            "/home/site/wwwroot/cookies.txt",
+            "cookies.txt",
+        ]
+
+        valid_candidates = []
+        for cp in cookie_candidates:
+            if cp and os.path.exists(cp) and os.path.isfile(cp):
+                try:
+                    sz = os.path.getsize(cp)
+                    if sz > 50:
+                        valid_candidates.append((sz, cp))
+                except Exception:
+                    pass
+
+        if valid_candidates:
+            valid_candidates.sort(key=lambda x: x[0], reverse=True)
+            return valid_candidates[0][1]
+        return None
+
+    def get_base_ydl_opts(self, use_cookies: bool = True, clients: Optional[List[str]] = None) -> Dict[str, Any]:
+        cookie_file = self.get_cookie_file() if use_cookies else None
+
+        # Preferred clients: visionos + tv_embedded provide unthrottled 4K HDR & all audio codecs without bot challenges
+        player_clients = clients or ["visionos", "tv_embedded", "android"]
+
         opts: Dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -81,17 +112,75 @@ class YTService:
             "geo_bypass": True,
             "extractor_args": {
                 "youtube": {
-                    "player_client": ["web", "mweb", "android", "ios"],
+                    "player_client": player_clients,
+                    "player_skip": ["configs"],
                 }
             },
             "http_headers": {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
                 "Accept-Language": "en-US,en;q=0.9",
             },
         }
+
+        if cookie_file:
+            opts["cookiefile"] = cookie_file
+
         if self.ffmpeg_path:
             opts["ffmpeg_location"] = str(Path(self.ffmpeg_path).parent)
         return opts
+
+    def test_cookies_validity(self, cookie_path: Optional[str] = None) -> Dict[str, Any]:
+        """Tests if cookies are active and properly authenticated with YouTube."""
+        target_path = cookie_path or self.get_cookie_file()
+        if not target_path or not os.path.exists(target_path):
+            return {
+                "configured": False,
+                "valid": False,
+                "message": "No cookie file found. Running in high-performance VisionOS/TV mode.",
+                "has_auth_cookies": False,
+                "formats_count": 0,
+            }
+
+        # Check for key authentication cookies
+        has_auth = False
+        try:
+            with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+                if "LOGIN_INFO" in content or "SAPISID" in content or "SSID" in content or "__Secure-1PSID" in content:
+                    has_auth = True
+        except Exception:
+            pass
+
+        test_url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        try:
+            test_opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "nocheckcertificate": True,
+                "cookiefile": target_path,
+                "extractor_args": {"youtube": {"player_client": ["visionos", "tv_embedded", "web"]}},
+            }
+            with yt_dlp.YoutubeDL(test_opts) as ydl:
+                info = ydl.extract_info(test_url, download=False)
+                fmts = len([f for f in info.get("formats", []) if f.get("vcodec") != "none" or f.get("acodec") != "none"])
+                return {
+                    "configured": True,
+                    "valid": True,
+                    "message": f"Cookies active & verified ({fmts} media streams available).",
+                    "has_auth_cookies": has_auth,
+                    "formats_count": fmts,
+                    "cookie_path": target_path,
+                    "cookie_size_bytes": os.path.getsize(target_path),
+                }
+        except Exception as e:
+            return {
+                "configured": True,
+                "valid": False,
+                "message": f"Cookie verification notice: {str(e)[:100]}. System will auto-fallback to VisionOS/TV mode.",
+                "has_auth_cookies": has_auth,
+                "formats_count": 0,
+                "cookie_path": target_path,
+            }
 
     async def extract_metadata(self, url: str) -> MetadataResponse:
         """Extracts comprehensive metadata from URL without downloading."""
@@ -99,14 +188,52 @@ class YTService:
         return await loop.run_in_executor(None, self._sync_extract_metadata, url)
 
     def _sync_extract_metadata(self, url: str) -> MetadataResponse:
-        opts = self.get_base_ydl_opts()
-        opts["extract_flat"] = "in_playlist"
+        is_yt = "youtube" in url.lower() or "youtu.be" in url.lower()
+        info = None
+        last_error = None
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        # Strategy Pipeline:
+        # 1. Preferred Multi-client with cookies (if present)
+        # 2. VisionOS + TV Embedded (zero-bot, full 4K) without cookies
+        # 3. Android client with native mobile UA
+        # 4. Web fallback
+        strategies = []
+        if is_yt:
+            strategies = [
+                {"use_cookies": True, "clients": ["visionos", "tv_embedded", "android"], "ua": None},
+                {"use_cookies": False, "clients": ["visionos", "tv_embedded"], "ua": None},
+                {"use_cookies": False, "clients": ["android"], "ua": "com.google.android.youtube/19.29.37 (Linux; U; Android 14; US) gzip"},
+                {"use_cookies": True, "clients": ["web", "mweb"], "ua": None},
+                {"use_cookies": False, "clients": ["web", "mweb"], "ua": None},
+            ]
+        else:
+            strategies = [
+                {"use_cookies": True, "clients": None, "ua": None},
+                {"use_cookies": False, "clients": None, "ua": None},
+            ]
+
+        for strat in strategies:
             try:
-                info = ydl.extract_info(url, download=False)
+                opts = self.get_base_ydl_opts(use_cookies=strat["use_cookies"], clients=strat.get("clients"))
+                opts["extract_flat"] = "in_playlist"
+                if strat.get("ua"):
+                    opts["http_headers"] = {"User-Agent": strat["ua"]}
+
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    candidate = ydl.extract_info(url, download=False)
+                    if candidate:
+                        c_formats = [f for f in candidate.get("formats", []) if f.get("vcodec") != "none" or f.get("acodec") != "none"]
+                        # Accept candidate if it has formats or is a playlist
+                        if len(c_formats) > 0 or candidate.get("_type") == "playlist" or "entries" in candidate:
+                            info = candidate
+                            break
+                        elif not info:
+                            info = candidate
             except Exception as e:
-                raise ValueError(f"Failed to fetch metadata: {str(e)}")
+                last_error = e
+
+        if not info:
+            raise ValueError(f"Failed to fetch metadata: {str(last_error)}")
 
         if not info:
             raise ValueError("No video metadata found for this URL.")
@@ -390,11 +517,40 @@ class YTService:
                 loop,
             )
 
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(req.url, download=True)
-                title = info.get("title", "Downloaded Video")
-                thumbnail = info.get("thumbnail")
-                dur = float(info.get("duration") or 0)
+            info = None
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(req.url, download=True)
+            except Exception as dl_err:
+                if "youtube" in req.url.lower() or "youtu.be" in req.url.lower():
+                    fallbacks = [
+                        {"clients": ["visionos", "tv_embedded"], "use_cookies": False, "ua": None},
+                        {"clients": ["android"], "use_cookies": False, "ua": "com.google.android.youtube/19.29.37 (Linux; U; Android 14; US) gzip"},
+                        {"clients": ["web"], "use_cookies": False, "ua": None},
+                    ]
+                    last_fb_err = dl_err
+                    for fb in fallbacks:
+                        try:
+                            fb_opts = dict(opts)
+                            if not fb.get("use_cookies", True):
+                                fb_opts.pop("cookiefile", None)
+                            if fb.get("ua"):
+                                fb_opts["http_headers"] = {"User-Agent": fb["ua"]}
+                            fb_opts["extractor_args"] = {"youtube": {"player_client": fb["clients"], "player_skip": ["configs"]}}
+                            with yt_dlp.YoutubeDL(fb_opts) as fb_ydl:
+                                info = fb_ydl.extract_info(req.url, download=True)
+                                if info:
+                                    break
+                        except Exception as fb_e:
+                            last_fb_err = fb_e
+                    if not info:
+                        raise last_fb_err
+                else:
+                    raise dl_err
+
+            title = info.get("title", "Downloaded Video")
+            thumbnail = info.get("thumbnail")
+            dur = float(info.get("duration") or 0)
 
             # Locate downloaded file
             out_file = storage_service.find_job_output_file(job_id)
@@ -514,11 +670,40 @@ class YTService:
             opts["merge_output_format"] = "mp4"
 
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(req.url, download=True)
-                title = info.get("title", "Clipped Video")
-                thumbnail = info.get("thumbnail")
-                orig_dur = float(info.get("duration") or 0)
+            info = None
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(req.url, download=True)
+            except Exception as clip_err:
+                if "youtube" in req.url.lower() or "youtu.be" in req.url.lower():
+                    fallbacks = [
+                        {"clients": ["visionos", "tv_embedded"], "use_cookies": False, "ua": None},
+                        {"clients": ["android"], "use_cookies": False, "ua": "com.google.android.youtube/19.29.37 (Linux; U; Android 14; US) gzip"},
+                        {"clients": ["web"], "use_cookies": False, "ua": None},
+                    ]
+                    last_fb_err = clip_err
+                    for fb in fallbacks:
+                        try:
+                            fb_opts = dict(opts)
+                            if not fb.get("use_cookies", True):
+                                fb_opts.pop("cookiefile", None)
+                            if fb.get("ua"):
+                                fb_opts["http_headers"] = {"User-Agent": fb["ua"]}
+                            fb_opts["extractor_args"] = {"youtube": {"player_client": fb["clients"], "player_skip": ["configs"]}}
+                            with yt_dlp.YoutubeDL(fb_opts) as fb_ydl:
+                                info = fb_ydl.extract_info(req.url, download=True)
+                                if info:
+                                    break
+                        except Exception as fb_e:
+                            last_fb_err = fb_e
+                    if not info:
+                        raise last_fb_err
+                else:
+                    raise clip_err
+
+            title = info.get("title", "Clipped Video")
+            thumbnail = info.get("thumbnail")
+            orig_dur = float(info.get("duration") or 0)
 
             # Find source file in job_temp
             temp_files = [f for f in job_temp.iterdir() if f.is_file() and not f.name.endswith(".part")]
