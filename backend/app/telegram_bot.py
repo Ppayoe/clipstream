@@ -466,6 +466,14 @@ def create_bot_application(token: str) -> Application:
     return app
 
 
+if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+
 def main():
     token = BOT_TOKEN or (sys.argv[1] if len(sys.argv) > 1 else None)
     if not token:
@@ -473,7 +481,7 @@ def main():
         print("Example: set TELEGRAM_BOT_TOKEN=123456:ABC-DEF... && python -m app.telegram_bot")
         sys.exit(1)
 
-    print(f"🤖 Starting ClipStream Telegram Bot...")
+    print(f"[Telegram Bot] Starting ClipStream Telegram Bot...")
     bot_app = create_bot_application(token)
     bot_app.run_polling()
 
