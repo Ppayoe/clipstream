@@ -104,9 +104,30 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(storage_service.start_periodic_cleanup(interval_seconds=600))
     print("[Startup] Storage auto-cleanup background worker started.")
 
+    # Launch Telegram Bot if TELEGRAM_BOT_TOKEN is set
+    bot_app = None
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if tg_token:
+        try:
+            from .telegram_bot import create_bot_application
+            bot_app = create_bot_application(tg_token)
+            await bot_app.initialize()
+            await bot_app.start()
+            await bot_app.updater.start_polling()
+            print("[Startup] 🤖 Telegram Bot started and polling for messages!")
+        except Exception as e:
+            print(f"[Startup] Telegram Bot startup warning: {e}")
+
     yield
 
     # Shutdown
+    if bot_app:
+        try:
+            await bot_app.updater.stop()
+            await bot_app.stop()
+            await bot_app.shutdown()
+        except Exception:
+            pass
     if pot_process:
         try:
             pot_process.terminate()
