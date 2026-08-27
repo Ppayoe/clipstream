@@ -35,10 +35,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ClipStreamBot")
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-WEB_APP_URL = os.environ.get(
-    "WEB_APP_URL", "https://voluntary-microwave-livecam-sounds.trycloudflare.com"
-)
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+WEB_APP_URL = (
+    os.environ.get("WEB_APP_URL")
+    or os.environ.get("PUBLIC_URL")
+    or os.environ.get("AZURE_APP_URL")
+    or os.environ.get("APP_URL")
+    or "https://clipstream-backend-26.azurewebsites.net"
+).strip()
 
 # In-memory session cache for pending clips / URLs
 user_sessions: Dict[int, Dict[str, Any]] = {}

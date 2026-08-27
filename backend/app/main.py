@@ -1,9 +1,10 @@
+import os
+import sys
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-import static_ffmpeg
 
 from .api.endpoints import router as api_router
 from .services.job_manager import job_manager
@@ -66,39 +67,51 @@ def find_pot_server() -> Path | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize static-ffmpeg paths
-    try:
-        static_ffmpeg.add_paths()
-        print("[Startup] static-ffmpeg paths initialized successfully.")
-    except Exception as e:
-        print(f"[Startup] static-ffmpeg warning: {e}")
-
-    # Launch PO Token server
-    pot_process = None
-    node_binary = ensure_node_binary()
-    pot_server_file = find_pot_server()
-    if pot_server_file and node_binary:
+    # Initialize static-ffmpeg in background task to keep startup instantaneous
+    async def _init_ffmpeg():
         try:
-            import subprocess
-            # Install npm deps if needed (node_modules must exist next to pot_server.js)
-            pot_dir = pot_server_file.parent
-            if not (pot_dir / "node_modules").exists():
-                print(f"[Startup] Installing POT provider npm deps in {pot_dir}...")
-                subprocess.run(
-                    [node_binary.replace("/bin/node", "/bin/npm"), "install", "--prefix", str(pot_dir), "youtube-po-token-generator"],
-                    cwd=str(pot_dir), capture_output=True, timeout=120
-                )
-            pot_process = subprocess.Popen(
-                [node_binary, str(pot_server_file)],
-                cwd=str(pot_dir),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            print(f"[Startup] PO Token Provider server launched via {node_binary} on http://127.0.0.1:4416.")
+            loop = asyncio.get_running_loop()
+            import static_ffmpeg
+            await loop.run_in_executor(None, static_ffmpeg.add_paths)
+            print("[Startup] static-ffmpeg paths initialized successfully.")
         except Exception as e:
-            print(f"[Startup] PO Token Provider notice: {e}")
-    else:
-        print(f"[Startup] PO Token Provider skipped (node={node_binary}, pot_server={pot_server_file}).")
+            print(f"[Startup] static-ffmpeg notice: {e}")
+
+    asyncio.create_task(_init_ffmpeg())
+
+    # Launch PO Token server in background task to avoid blocking startup health check
+    pot_process = None
+    async def _start_pot_server():
+        nonlocal pot_process
+        try:
+            loop = asyncio.get_running_loop()
+            node_binary = await loop.run_in_executor(None, ensure_node_binary)
+            pot_server_file = find_pot_server()
+            if pot_server_file and node_binary:
+                import subprocess
+                pot_dir = pot_server_file.parent
+                if not (pot_dir / "node_modules").exists():
+                    print(f"[Startup] Installing POT provider npm deps in {pot_dir}...")
+                    await loop.run_in_executor(
+                        None,
+                        lambda: subprocess.run(
+                            [node_binary.replace("/bin/node", "/bin/npm"), "install", "--prefix", str(pot_dir), "youtube-po-token-generator"],
+                            cwd=str(pot_dir), capture_output=True, timeout=120
+                        )
+                    )
+                pot_process = subprocess.Popen(
+                    [node_binary, str(pot_server_file)],
+                    cwd=str(pot_dir),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                print(f"[Startup] PO Token Provider server launched via {node_binary} on http://127.0.0.1:4416.")
+            else:
+                print(f"[Startup] PO Token Provider skipped (node={node_binary}, pot_server={pot_server_file}).")
+        except Exception as e:
+            print(f"[Startup] PO Token Provider background notice: {e}")
+
+    asyncio.create_task(_start_pot_server())
 
     # Launch background cleanup loop (runs every 10 minutes)
     cleanup_task = asyncio.create_task(storage_service.start_periodic_cleanup(interval_seconds=600))

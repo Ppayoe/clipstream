@@ -24,14 +24,19 @@ from ..models.schemas import (
 from .storage_service import storage_service
 from .job_manager import job_manager, format_bytes, format_seconds
 
-# Initialize static ffmpeg paths
-try:
-    static_ffmpeg.add_paths()
-except Exception as e:
-    print(f"static_ffmpeg init warning: {e}")
-
-FFMPEG_PATH = shutil.which("ffmpeg") or "ffmpeg"
-FFPROBE_PATH = shutil.which("ffprobe") or "ffprobe"
+def get_ffmpeg_paths():
+    """Dynamically get ffmpeg and ffprobe paths without blocking module imports."""
+    ff = shutil.which("ffmpeg")
+    fp = shutil.which("ffprobe")
+    if not ff or not fp:
+        try:
+            import static_ffmpeg
+            static_ffmpeg.add_paths()
+            ff = shutil.which("ffmpeg") or ff or "ffmpeg"
+            fp = shutil.which("ffprobe") or fp or "ffprobe"
+        except Exception:
+            pass
+    return ff or "ffmpeg", fp or "ffprobe"
 
 
 def parse_time_to_seconds(time_val: Any) -> float:
@@ -69,11 +74,39 @@ def sanitize_filename(name: str) -> str:
 
 class YTService:
     def __init__(self):
-        self.ffmpeg_path = FFMPEG_PATH
-        self.ffprobe_path = FFPROBE_PATH
+        self.ffmpeg_path, self.ffprobe_path = get_ffmpeg_paths()
 
     def get_cookie_file(self) -> Optional[str]:
-        """Finds the most valid, non-empty cookie file on the system."""
+        """Finds the most valid, non-empty cookie file on the system, with support for env var contents."""
+        # 1. Check if raw cookie content is provided via environment variables (ideal for Azure App Settings)
+        raw_env_content = (
+            os.environ.get("YTDLP_COOKIES_CONTENT")
+            or os.environ.get("COOKIES_CONTENT")
+            or os.environ.get("COOKIES_B64")
+        )
+        if raw_env_content and len(raw_env_content.strip()) > 30:
+            try:
+                import base64
+                text_content = raw_env_content.strip()
+                # Check if base64 encoded
+                if not text_content.startswith("#") and "youtube" not in text_content and len(text_content) > 60:
+                    try:
+                        decoded = base64.b64decode(text_content).decode("utf-8", errors="ignore")
+                        if "youtube.com" in decoded or "COOKIE" in decoded or "# Netscape" in decoded:
+                            text_content = decoded
+                    except Exception:
+                        pass
+
+                env_cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else (TEMP_DIR / "env_cookies.txt")
+                env_cookie_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(env_cookie_path, "w", encoding="utf-8") as f:
+                    f.write(text_content)
+                if env_cookie_path.exists() and env_cookie_path.stat().st_size > 30:
+                    return str(env_cookie_path)
+            except Exception as e:
+                print(f"[Cookies] Notice processing env cookie content: {e}")
+
+        # 2. Check candidate file paths
         cookie_candidates = [
             str(Path(__file__).parent.parent.parent / "cookies.txt"),  # bundled with app
             "/tmp/cookies.txt",                                       # dynamically saved cookies
@@ -81,6 +114,7 @@ class YTService:
             os.environ.get("COOKIES_FILE"),
             "/home/site/wwwroot/cookies.txt",
             "cookies.txt",
+            str(TEMP_DIR / "cookies.txt"),
         ]
 
         valid_candidates = []
@@ -88,7 +122,7 @@ class YTService:
             if cp and os.path.exists(cp) and os.path.isfile(cp):
                 try:
                     sz = os.path.getsize(cp)
-                    if sz > 50:
+                    if sz > 30:
                         valid_candidates.append((sz, cp))
                 except Exception:
                     pass
