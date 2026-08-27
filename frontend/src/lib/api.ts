@@ -14,15 +14,22 @@ export function getApiBase(): string {
     if (process.env.NEXT_PUBLIC_API_URL) {
       return process.env.NEXT_PUBLIC_API_URL.replace(/\/+$/, "");
     }
-    // Match current host if on localhost / 127.0.0.1
     const host = window.location.hostname;
+    // Local dev mode on localhost:3000 -> point to local FastAPI :8000
     if (host === "localhost" || host === "127.0.0.1") {
-      return `http://${host}:8000`;
+      if (window.location.port === "3000") {
+        return `http://${host}:8000`;
+      }
+      return window.location.origin;
     }
-    // When hosted online, default to the live Azure backend
-    return "https://clipstream-backend-26.azurewebsites.net";
+    // When on Azure Static Web Apps without custom backend
+    if (host.includes("azurestaticapps.net")) {
+      return "https://clipstream-backend-26.azurewebsites.net";
+    }
+    // For custom domains, Cloudflare tunnels, VPS, and production servers: same origin!
+    return window.location.origin;
   }
-  return process.env.NEXT_PUBLIC_API_URL || "https://clipstream-backend-26.azurewebsites.net";
+  return process.env.NEXT_PUBLIC_API_URL || "";
 }
 
 export function getWsBase(): string {
@@ -37,12 +44,18 @@ export function getWsBase(): string {
     }
     const host = window.location.hostname;
     if (host === "localhost" || host === "127.0.0.1") {
-      return `ws://${host}:8000`;
+      if (window.location.port === "3000") {
+        return `ws://${host}:8000`;
+      }
+      return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
     }
-    // When hosted online, default to the live Azure WebSocket
-    return "wss://clipstream-backend-26.azurewebsites.net";
+    if (host.includes("azurestaticapps.net")) {
+      return "wss://clipstream-backend-26.azurewebsites.net";
+    }
+    // For custom domains and tunnels: use current host WebSocket
+    return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
   }
-  return process.env.NEXT_PUBLIC_WS_URL || "wss://clipstream-backend-26.azurewebsites.net";
+  return process.env.NEXT_PUBLIC_WS_URL || "";
 }
 
 export function setCustomBackendUrl(url: string) {
