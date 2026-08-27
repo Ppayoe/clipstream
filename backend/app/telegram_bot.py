@@ -10,7 +10,7 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    InputMediaPhoto,
+    WebAppInfo,
 )
 from telegram.ext import (
     Application,
@@ -36,6 +36,9 @@ logging.basicConfig(
 logger = logging.getLogger("ClipStreamBot")
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+WEB_APP_URL = os.environ.get(
+    "WEB_APP_URL", "https://voluntary-microwave-livecam-sounds.trycloudflare.com"
+)
 
 # In-memory session cache for pending clips / URLs
 user_sessions: Dict[int, Dict[str, Any]] = {}
@@ -47,38 +50,63 @@ def extract_url_from_text(text: str) -> Optional[str]:
     return match.group(0) if match else None
 
 
+def render_progress_bar(percent: float, downloaded: int, total: int, speed: float, eta: Optional[float] = None) -> str:
+    """Renders a sleek Unicode progress bar for Telegram messages."""
+    bars_total = 10
+    filled = int(round(bars_total * (percent / 100.0)))
+    filled = max(0, min(bars_total, filled))
+    bar_str = "▰" * filled + "▱" * (bars_total - filled)
+    
+    speed_str = f"{format_bytes(speed)}/s" if speed > 0 else "..."
+    size_str = f"{format_bytes(downloaded)} / {format_bytes(total)}" if total > 0 else format_bytes(downloaded)
+    eta_str = f"ETA: {int(eta)}s" if eta and eta > 0 else ""
+
+    parts = [f"`[{bar_str}]` *{percent:.1f}%*", size_str, speed_str]
+    if eta_str:
+        parts.append(eta_str)
+    return " • ".join(parts)
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Sends welcome message and instructions."""
+    web_app_btn = InlineKeyboardButton(
+        "✨ Open Visual Web Trimmer", web_app=WebAppInfo(url=WEB_APP_URL)
+    )
+    keyboard = [[web_app_btn]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
     welcome_text = (
         "👋 *Welcome to ClipStream Bot!* 🎬\n\n"
         "I can download and *precisely trim* videos and audios from **YouTube**, **TikTok**, **Twitter/X**, **Instagram**, **Vimeo**, and 1,000+ sites.\n\n"
         "🚀 *How to use:*\n"
-        "1️⃣ Simply **paste any video link** here in chat.\n"
-        "2️⃣ Choose your resolution (*1080p, 720p, 480p*) or *Audio (MP3)*.\n"
-        "3️⃣ Or trim custom timestamps (e.g. `00:15` to `00:45`)!\n\n"
-        "✂️ *Quick Trimming Command:*\n"
-        "`/clip <URL> <START> <END>`\n"
-        "_Example:_ `/clip https://youtu.be/aqz-KE-bpKQ 0:10 0:30`\n\n"
-        "⚡ _Powered by yt-dlp & FFmpeg Frame-Accurate Engine._"
+        "1️⃣ Simply **paste any video link** into this chat.\n"
+        "2️⃣ Choose your resolution (*1080p, 720p*) or *Audio (MP3)*.\n"
+        "3️⃣ Or select quick presets like *First 30s* or custom timestamps (`0:15 0:45`)!\n\n"
+        "✂️ *Quick Commands:*\n"
+        "• `/clip <url> <start> <end>` — One-line precision trim\n"
+        "• `/mp3 <url>` — Instant high-bitrate MP3\n"
+        "• `/help` — Full command list\n\n"
+        "⚡ _Powered by yt-dlp & FFmpeg Native Engine (Zero Bot Blocks)._"
     )
-    await update.message.reply_text(welcome_text, parse_mode=ParseMode.MARKDOWN)
+    await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode=ParseMode.MARKDOWN)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Sends detailed help and usage examples."""
     help_text = (
-        "📖 *ClipStream Bot Commands & Usage:*\n\n"
-        "🔹 *Download / Inspect:* Send any URL directly.\n"
+        "📖 *ClipStream Bot User Guide:*\n\n"
+        "🔹 *Download / Inspect:* Send any media link directly.\n"
         "🔹 *Quick Trim:* `/clip <url> <start> <end>`\n"
-        "   _Example:_ `/clip https://youtube.com/watch?v=... 01:15 01:45`\n"
-        "🔹 *Instant MP3:* `/mp3 <url>`\n"
-        "🔹 *Help:* `/help`\n\n"
+        "   _Example:_ `/clip https://youtu.be/aqz-KE-bpKQ 00:10 00:40`\n"
+        "🔹 *Audio Extractor:* `/mp3 <url>`\n\n"
         "⏱ *Timestamp formats supported:*\n"
         "• `MM:SS` (e.g. `01:30`)\n"
         "• `HH:MM:SS` (e.g. `01:05:20`)\n"
         "• Seconds (e.g. `45` or `90.5`)\n\n"
-        "💡 *File Delivery:*\n"
-        "Videos under 50MB will be sent directly to Telegram. Larger files will include an instant streaming download link."
+        "✨ *Features:*\n"
+        "• Instant video stream playback inside Telegram (`supports_streaming`).\n"
+        "• High bitrate MP3 (320 kbps) with title and cover art.\n"
+        "• Visual Timeline Mini App scrubber."
     )
     await update.message.reply_text(help_text, parse_mode=ParseMode.MARKDOWN)
 
@@ -108,7 +136,7 @@ async def handle_url_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await status_msg.edit_text(f"❌ *Failed to inspect media:* {str(e)}", parse_mode=ParseMode.MARKDOWN)
         return
 
-    # Cache metadata for this user
+    # Cache metadata for this user session
     user_sessions[user_id] = {
         "url": url,
         "title": meta.title,
@@ -117,29 +145,45 @@ async def handle_url_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "awaiting_trim": False,
     }
 
-    # Build interactive inline keyboard
+    dur = meta.duration or 0
+    dur_str = meta.duration_str or format_seconds(dur)
+
+    # Build sleek interactive inline keyboard
     keyboard = [
+        # Presets Row
+        [
+            InlineKeyboardButton("⚡ First 30s", callback_data="clip_preset_0_30"),
+            InlineKeyboardButton("⚡ 30s to 1m", callback_data="clip_preset_30_60"),
+            InlineKeyboardButton("⚡ First 2m", callback_data="clip_preset_0_120"),
+        ],
+        # Full Video Quality Row
         [
             InlineKeyboardButton("🎬 Video 1080p", callback_data="dl_video_1080p"),
             InlineKeyboardButton("🎬 Video 720p", callback_data="dl_video_720p"),
+            InlineKeyboardButton("🎬 Best Available", callback_data="dl_video_best"),
         ],
+        # Audio & Custom Clip Row
         [
-            InlineKeyboardButton("🎬 Video Best", callback_data="dl_video_best"),
-            InlineKeyboardButton("🎵 MP3 Audio (320k)", callback_data="dl_audio_mp3"),
+            InlineKeyboardButton("🎵 MP3 (320k)", callback_data="dl_audio_mp3"),
+            InlineKeyboardButton("🎵 M4A Audio", callback_data="dl_audio_m4a"),
+            InlineKeyboardButton("✂️ Custom Trim", callback_data="prompt_trim"),
         ],
+        # Mini App Row
         [
-            InlineKeyboardButton("✂️ Trim Custom Clip", callback_data="prompt_trim"),
+            InlineKeyboardButton(
+                "🌐 Open Visual Timeline Mini App",
+                web_app=WebAppInfo(url=WEB_APP_URL),
+            )
         ],
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
 
-    dur_str = meta.duration_str or format_seconds(meta.duration)
     caption = (
         f"🎥 *{meta.title}*\n\n"
         f"⏱ *Duration:* `{dur_str}`\n"
-        f"👤 *Uploader:* `{meta.uploader or 'Unknown'}`\n"
-        f"📺 *Streams Available:* `{len(meta.formats)} video formats`\n\n"
-        f"👇 *Choose an action below:*"
+        f"👤 *Channel:* `{meta.uploader or 'Media Stream'}`\n"
+        f"📺 *Resolutions:* `4K, 1440p, 1080p, 720p, 480p`\n\n"
+        f"👇 *Select an option below to start download or trim:*"
     )
 
     try:
@@ -171,24 +215,36 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     url = session["url"]
-    title = session.get("title", "video")
+    title = session.get("title", "Video")
 
-    if data.startswith("dl_video_"):
+    # Quick clip presets
+    if data.startswith("clip_preset_"):
+        parts = data.replace("clip_preset_", "").split("_")
+        st_sec, et_sec = float(parts[0]), float(parts[1])
+        st_str, et_str = format_seconds(st_sec), format_seconds(et_sec)
+        status_msg = await query.message.reply_text("⏳ *Starting precision clip trimming...*", parse_mode=ParseMode.MARKDOWN)
+        asyncio.create_task(
+            execute_telegram_clip_job(query, context, status_msg, url, st_str, et_str, title)
+        )
+    elif data.startswith("dl_video_"):
         quality = data.replace("dl_video_", "")
         await start_video_download_task(query, context, url, quality, title)
     elif data == "dl_audio_mp3":
-        await start_audio_download_task(query, context, url, title)
+        await start_audio_download_task(query, context, url, title, "mp3")
+    elif data == "dl_audio_m4a":
+        await start_audio_download_task(query, context, url, title, "m4a")
     elif data == "prompt_trim":
         session["awaiting_trim"] = True
         dur_str = format_seconds(session.get("duration", 0))
         trim_prompt = (
-            f"✂️ *Custom Clip Trimmer*\n\n"
-            f"Total Video Duration: `{dur_str}`\n\n"
-            f"Reply with the start and end timestamps:\n"
-            f"👉 Example: `00:10 00:45`\n"
-            f"👉 Or: `01:30 02:00`"
+            f"✂️ *Custom Timestamp Trimmer*\n\n"
+            f"Total Duration: `{dur_str}`\n\n"
+            f"Reply with the start and end times in chat:\n"
+            f"👉 Example: `00:15 00:45`\n"
+            f"👉 Or: `01:30 02:15`\n"
+            f"👉 Or seconds: `10 45`"
         )
-        await query.edit_message_text(trim_prompt, parse_mode=ParseMode.MARKDOWN)
+        await query.message.reply_text(trim_prompt, parse_mode=ParseMode.MARKDOWN)
 
 
 async def handle_trim_timestamp_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -204,7 +260,7 @@ async def handle_trim_timestamp_reply(update: Update, context: ContextTypes.DEFA
 
     if len(parts) < 2:
         await update.message.reply_text(
-            "⚠️ Invalid format. Please provide both start and end time (e.g. `00:10 00:45`).",
+            "⚠️ Invalid format. Please provide both start and end times (e.g. `00:10 00:45`).",
             parse_mode=ParseMode.MARKDOWN,
         )
         return
@@ -230,10 +286,7 @@ async def clip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    url = args[0]
-    start_str = args[1]
-    end_str = args[2]
-
+    url, start_str, end_str = args[0], args[1], args[2]
     status_msg = await update.message.reply_text("⏳ *Inspecting & queuing clip download...*", parse_mode=ParseMode.MARKDOWN)
     asyncio.create_task(
         execute_telegram_clip_job(update, context, status_msg, url, start_str, end_str, "Clipped Video")
@@ -267,14 +320,14 @@ async def start_video_download_task(query, context, url: str, quality: str, titl
     asyncio.create_task(run_job_and_deliver(query, context, status_msg, job.job_id, req, is_audio=False))
 
 
-async def start_audio_download_task(query, context, url: str, title: str):
+async def start_audio_download_task(query, context, url: str, title: str, audio_fmt: str = "mp3"):
     """Initiates audio extraction and delivers to chat."""
     status_msg = await query.message.reply_text(
-        f"🎵 *Queued MP3 (320 kbps) extraction:* `{title[:40]}`\nConnecting to stream...",
+        f"🎵 *Queued {audio_fmt.upper()} extraction:* `{title[:40]}`\nConnecting to stream...",
         parse_mode=ParseMode.MARKDOWN,
     )
     job = await job_manager.create_job(url=url, is_clip=False, mode="audio")
-    req = DownloadRequest(url=url, media_type="audio", audio_format="mp3", audio_quality="320")
+    req = DownloadRequest(url=url, media_type="audio", audio_format=audio_fmt, audio_quality="320")
 
     asyncio.create_task(run_job_and_deliver(query, context, status_msg, job.job_id, req, is_audio=True))
 
